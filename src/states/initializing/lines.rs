@@ -1,48 +1,25 @@
 use std::{collections::HashSet, default::Default};
 
 use crate::{
-    CHART_STATISTICS, FLATTEN_NOTE_INDEX, HIT_EFFECT_POOL, LINE_STATES, SOUND_POOL,
-    SPLASH_EFFECT_POOL, TOUCH_STATES, WORLD_RECT,
-    chart::{self, ChartRaw, Event1, JudgeLine, WithTimeRange},
-    input::TouchInfo,
-    math::Rect,
-    states::{LineData, LineState, Metadata, NoteState, get_seconds_per_tick},
-    states_effect::{HitEffect, SoundEffect, SplashEffect},
-    states_lines::get_line_y_direct,
-    states_statistics::{self, ChartStatistics},
+    LINE_STATES,
+    chart::{self, Event1, JudgeLine, WithTimeRange},
+    states::{
+        self, LineData, LineState, Metadata, NoteState, get_seconds_per_tick,
+        lines::get_line_y_direct,
+    },
 };
-
-/// Initialize state of lines from raw json.
-///
-/// # Errors
-///
-/// This function will return an error if the deserialization failed.
-pub fn init_line_states_from_json(json: &str) -> Result<Metadata, serde_json::Error> {
-    let chart_raw = serde_json::from_str::<ChartRaw>(json)?;
-    Ok(init_line_states(chart_raw))
-}
 
 /// Initialize state of lines from standard V3 chart
 #[must_use]
-pub fn init_line_states(chart_raw: chart::ChartRaw) -> Metadata {
-    let format_version = match chart_raw {
-        ChartRaw::V1(_) => 1,
-        ChartRaw::V3(_) => 3,
-    };
-    let mut chart = chart_raw.convert_to_v3();
-    chart.judge_line_list = chart
-        .judge_line_list
-        .into_iter()
-        .map(|mut line| {
-            line.notes_above.sort_by_key(|a| a.time);
-            line.notes_below.sort_by_key(|a| a.time);
-            line
-        })
-        .collect::<Vec<_>>();
+pub fn init_line_states(chart: &mut chart::Chart) -> Metadata {
+    for line in &mut chart.judge_line_list {
+        line.notes_above.sort_by_key(|a| a.time);
+        line.notes_below.sort_by_key(|a| a.time);
+    }
     let metadata = LINE_STATES.with_borrow_mut(|states| {
-        *states = std::array::from_fn(|_| LineData::default());
+        states.clear();
         let available_len = chart.judge_line_list.len();
-        for (i, it) in chart.judge_line_list.into_iter().enumerate() {
+        for it in &chart.judge_line_list {
             let JudgeLine {
                 bpm,
                 notes_above,
@@ -52,16 +29,16 @@ pub fn init_line_states(chart_raw: chart::ChartRaw) -> Metadata {
                 rotate_events,
                 alpha_events,
             } = it;
-            states[i] = LineData {
+            states.push(LineData {
                 line_state: LineState {
                     enable: true,
-                    bpm,
+                    bpm: *bpm,
                     ..Default::default()
                 },
-                move_events,
-                alpha_events,
-                speed_events,
-                rotate_events,
+                move_events: move_events.clone(),
+                alpha_events: alpha_events.clone(),
+                speed_events: speed_events.clone(),
+                rotate_events: rotate_events.clone(),
                 notes_above_state: notes_above
                     .clone()
                     .into_iter()
@@ -78,7 +55,7 @@ pub fn init_line_states(chart_raw: chart::ChartRaw) -> Metadata {
                         ..Default::default()
                     })
                     .collect(),
-            }
+            });
         }
         states
             .iter_mut()
@@ -88,10 +65,12 @@ pub fn init_line_states(chart_raw: chart::ChartRaw) -> Metadata {
         Metadata {
             length_in_second: get_estimated_length(states),
             offset: chart.offset,
-            format_version,
+            lines: states.len() as u32,
+            format_version: 0,
+            block_areas: 0,
         }
     });
-    states_statistics::init_flatten_line_state();
+    states::statistics::init_flatten_line_state();
     metadata
 }
 
@@ -111,24 +90,6 @@ pub fn recalculate_floor_position() {
             process_half(&mut line.notes_above_state, bpm, &line.speed_events);
         }
     });
-}
-
-/// Initialize world rect from width and height
-pub fn init_world_rect(width: f64, height: f64) {
-    WORLD_RECT.with_borrow_mut(|world_height| {
-        *world_height = Rect::centered(width, height);
-    });
-}
-
-/// Clear the states of lines
-pub fn clear_states() {
-    FLATTEN_NOTE_INDEX.with_borrow_mut(std::vec::Vec::clear);
-    LINE_STATES.with_borrow_mut(|it| *it = std::array::from_fn(|_| LineData::default()));
-    TOUCH_STATES.with_borrow_mut(|it| *it = std::array::from_fn(|_| TouchInfo::default()));
-    HIT_EFFECT_POOL.with_borrow_mut(|it| *it = std::array::from_fn(|_| HitEffect::default()));
-    SPLASH_EFFECT_POOL.with_borrow_mut(|it| *it = std::array::from_fn(|_| SplashEffect::default()));
-    CHART_STATISTICS.with_borrow_mut(|it| *it = ChartStatistics::default());
-    SOUND_POOL.with_borrow_mut(|it| *it = SoundEffect::default());
 }
 
 fn process_highlight(judge_line_states: &mut [LineData]) {

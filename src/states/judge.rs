@@ -3,13 +3,11 @@ use crate::{
     chart::{Note, NoteType},
     input::TouchInfo,
     math::{self, Point, Rect},
-    states::{LineData, LineState, NoteScore, NoteState},
-    states_effect,
-    states_statistics::NoteIndex,
+    states::{self, LineData, LineState, NoteScore, NoteState, statistics::NoteIndex},
 };
 
 pub fn tick_lines_judge(delta_time_in_second: f64, auto: bool, world_rect: &Rect) -> bool {
-    states_effect::clear_sound_effect();
+    states::effect::clear_sound_effect();
     TOUCH_STATES.with_borrow_mut(|touches| {
         LINE_STATES.with_borrow_mut(|lines| {
             FLATTEN_NOTE_INDEX.with_borrow(|flatten_note_index| {
@@ -87,8 +85,8 @@ fn tick_line_judge(
         judged |= local_judged;
     }
     for touch in touches.iter_mut() {
-        if touch.enable {
-            touch.touch_valid = false;
+        if touch.can_use() {
+            touch.tap_valid = false;
         }
     }
     judged
@@ -164,8 +162,8 @@ fn check_judge_result(current_tick: f64, note: &NoteState, bpm: f64) -> (f64, No
 
 fn create_splash(seed: f64, x: f64, y: f64, note_score: NoteScore) {
     match note_score {
-        NoteScore::Perfect => states_effect::new_click_effect(seed, x, y, 0),
-        NoteScore::Good => states_effect::new_click_effect(seed, x, y, 1),
+        NoteScore::Perfect => states::effect::new_click_effect(seed, x, y, 0),
+        NoteScore::Good => states::effect::new_click_effect(seed, x, y, 1),
         _ => {}
     }
 }
@@ -199,7 +197,7 @@ fn tick_normal_note_auto(
         );
         note.score = NoteScore::Perfect;
         create_splash(current_tick, root_x, root_y, NoteScore::Perfect);
-        states_effect::new_sound_effect(note.note.r#type);
+        states::effect::new_sound_effect(note.note.r#type);
         return true;
     }
     false
@@ -239,7 +237,7 @@ fn tick_flick_note(
             );
             note.score = NoteScore::Perfect;
             create_splash(current_tick, root_x, root_y, NoteScore::Perfect);
-            states_effect::new_sound_effect(NoteType::Flick);
+            states::effect::new_sound_effect(NoteType::Flick);
             return true;
         }
         return false;
@@ -249,7 +247,7 @@ fn tick_flick_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
@@ -278,7 +276,7 @@ fn tick_hold_note_auto(
     let (judge_delta, _) = check_judge_result(current_tick, note, bpm);
     if judge_delta >= 0.0 && note.extra_score != NoteScore::Perfect {
         note.extra_score = NoteScore::Perfect;
-        states_effect::new_sound_effect(NoteType::Hold);
+        states::effect::new_sound_effect(NoteType::Hold);
     }
     tick_hold_note_common(
         delta_time_in_second,
@@ -329,7 +327,7 @@ fn tick_hold_note_common(
                 || touches.iter().any(|touch| {
                     let (is_in_judge_range, _) =
                         check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-                    is_in_judge_range && touch.enable
+                    is_in_judge_range && touch.can_use()
                 })
                 || note.note.hold_time + f64::from(note.note.time) - 16.0 <= current_tick
             {
@@ -387,18 +385,18 @@ fn tick_hold_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
             check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-        if is_in_judge_range && touch.touch_valid {
+        if is_in_judge_range && touch.tap_valid {
             if judge_result != NoteScore::Perfect && judge_result != NoteScore::Good {
                 continue;
             }
-            touch.touch_valid = false;
+            touch.tap_valid = false;
             note.extra_score = judge_result;
-            states_effect::new_sound_effect(NoteType::Hold);
+            states::effect::new_sound_effect(NoteType::Hold);
             return false;
         }
     }
@@ -438,7 +436,7 @@ fn tick_drag_note(
                 note.note.position_x * world_rect.get_unit_width(),
             );
             note.score = NoteScore::Perfect;
-            states_effect::new_sound_effect(NoteType::Drag);
+            states::effect::new_sound_effect(NoteType::Drag);
             create_splash(current_tick, root_x, root_y, NoteScore::Perfect);
             return true;
         }
@@ -449,7 +447,7 @@ fn tick_drag_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
@@ -483,15 +481,15 @@ fn tick_tap_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, (root_x, root_y)) =
             check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-        if is_in_judge_range && touch.touch_valid {
-            touch.touch_valid = false;
+        if is_in_judge_range && touch.tap_valid {
+            touch.tap_valid = false;
             note.score = judge_result;
-            states_effect::new_sound_effect(NoteType::Tap);
+            states::effect::new_sound_effect(NoteType::Tap);
             create_splash(current_tick, root_x, root_y, judge_result);
             return true;
         }

@@ -1,13 +1,17 @@
+use geo::{BooleanOps, Centroid, LineString, Polygon, unary_union};
+
 use crate::chart::{Note, NoteType};
 use crate::math::{self, Point, Rect};
 use crate::renders::{
-    self, Dense, RendClickEffect, RendNote, RendPoint, RendSound, RendSplashEffect, RendStatistics,
+    self, Dense, RendBlockAreaBorder, RendBlockAreaDebugPos, RendBlockAreaPolygon, RendClickEffect,
+    RendNote, RendSound, RendSplashEffect, RendStatistics, RendTouchPoint,
 };
+use crate::states::block_area::{self, BlockAreaData, BlockAreaTimeState};
+use crate::states::effect::{HitEffect, SoundEffect, SplashEffect};
 use crate::states::{LineData, LineState, NoteScore, NoteState};
-use crate::states_effect::{HitEffect, SoundEffect, SplashEffect};
 use crate::{
-    CHART_STATISTICS, DRAW_IMAGE_OFFSET, HIT_EFFECT_POOL, LINE_STATES, SOUND_POOL,
-    SPLASH_EFFECT_POOL, TOUCH_STATES, WORLD_RECT,
+    BLOCK_AREA_STATES, CHART_STATISTICS, DRAW_IMAGE_OFFSET, HIT_EFFECT_POOL, LINE_STATES,
+    SOUND_POOL, SPLASH_EFFECT_POOL, TOUCH_STATES, WORLD_RECT,
 };
 
 #[allow(clippy::struct_field_names)]
@@ -25,6 +29,9 @@ pub struct DrawImageOffset {
 pub trait BufferWithCursor {
     /// Called when `slice` is written to the buffer.
     fn write(&mut self, slice: &[u8]);
+
+    /// Returns current cursor
+    fn cursor(&self) -> usize;
 }
 
 impl Default for DrawImageOffset {
@@ -95,13 +102,23 @@ pub fn process_state_to_drawable(wrapped_buffer: &mut impl BufferWithCursor) {
                     continue;
                 }
                 wrapped_buffer.write(
-                    RendPoint {
+                    RendTouchPoint {
                         rend_type: 4,
                         x: it.x,
                         y: it.y,
+                        touched_block_area: it.touched_block_area.into(),
                     }
                     .to_bytes(),
                 );
+            }
+        });
+        BLOCK_AREA_STATES.with_borrow(|data| {
+            for time_state in [
+                BlockAreaTimeState::Disabled,
+                BlockAreaTimeState::Ready,
+                BlockAreaTimeState::Active,
+            ] {
+                write_block_area(wrapped_buffer, data.as_ref(), time_state);
             }
         });
         wrapped_buffer.write(&[0]);
@@ -112,9 +129,9 @@ fn write_sound_effects(wrapped_buffer: &mut impl BufferWithCursor, states: &Soun
     wrapped_buffer.write(
         RendSound {
             rend_type: 7,
-            tap_sound: states.tap_count,
-            drag_sound: states.drag_count,
-            flick_sound: states.flick_count,
+            tap_sound: states.taps,
+            drag_sound: states.drags,
+            flick_sound: states.flicks,
         }
         .to_bytes(),
     );
@@ -397,12 +414,14 @@ fn process_hold_note(
         temp_x,
         temp_y,
         math::fix_degree(rotate + if reverse { 90.0 } else { -90.0 }),
-        body_position * world_rect.get_unit_height()
-            + if body_position <= 0.0 {
+        body_position.mul_add(
+            world_rect.get_unit_height(),
+            if body_position <= 0.0 {
                 body_height / 2.0
             } else {
                 0.0
             },
+        ),
     );
     let hold_rect = math::Rect {
         cx: bx,
@@ -456,4 +475,150 @@ fn process_hold_note(
             high_light: should_high_light,
         });
     }
+}
+
+fn write_block_area(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    states: &[BlockAreaData],
+    time_state: BlockAreaTimeState,
+) {
+    // 哦先生，这可要算不少时间
+    if time_state == BlockAreaTimeState::Ready {
+        for it in states
+            .iter()
+            .filter(|it| it.state.enable && it.state.time_state == time_state)
+        {
+            write_block_area_polygon(
+                wrapped_buffer,
+                &it.state.polygon,
+                it.state.ready_progress as f32,
+                time_state,
+            );
+        }
+    } else {
+        let ready_progress = states
+            .iter()
+            .find(|it| it.state.enable && !it.is_subtract && it.state.time_state == time_state)
+            .map_or(0.0, |it| it.state.ready_progress) as f32;
+        let multi_polygon = unary_union(
+            states
+                .iter()
+                .filter(|it| {
+                    it.state.enable && !it.is_subtract && it.state.time_state == time_state
+                })
+                .map(|it| &it.state.polygon),
+        )
+        .xor(&unary_union(
+            states
+                .iter()
+                .filter(|it| it.state.enable && it.is_subtract && it.state.time_state == time_state)
+                .map(|it| &it.state.polygon),
+        ));
+        for polygon in multi_polygon {
+            write_block_area_polygon(wrapped_buffer, &polygon, ready_progress, time_state);
+        }
+    }
+    for (i, it) in states
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.state.enable && it.state.time_state == time_state)
+    {
+        let centroid = it.state.polygon.centroid().expect("should exist");
+        wrapped_buffer.write(
+            RendBlockAreaDebugPos {
+                rend_type: 10,
+                index: i as u32,
+                x: centroid.x() as f32,
+                y: centroid.y() as f32,
+            }
+            .to_bytes(),
+        );
+    }
+}
+
+fn write_block_area_polygon(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    polygon: &Polygon,
+    ready_progress: f32,
+    time_state: BlockAreaTimeState,
+) {
+    if let Ok(vertex_pack) = block_area::polygon_to_vertexes(polygon) {
+        write_block_area_vertexes(wrapped_buffer, vertex_pack, time_state, ready_progress);
+    }
+    write_block_area_stokes(wrapped_buffer, polygon, ready_progress);
+}
+
+fn write_block_area_stokes(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    polygon: &Polygon,
+    ready_progress: f32,
+) {
+    let interiors = polygon.interiors();
+    let exterior = polygon.exterior();
+    for inner in interiors {
+        write_block_area_stoke(wrapped_buffer, inner, ready_progress);
+    }
+    write_block_area_stoke(wrapped_buffer, exterior, ready_progress);
+}
+
+fn write_block_area_stoke(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    line_string: &LineString,
+    ready_progress: f32,
+) {
+    let vertices = line_string
+        .0
+        .iter()
+        .flat_map(|it| [it.x, it.y])
+        .map(|it| it as f32)
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    wrapped_buffer.write(
+        RendBlockAreaBorder {
+            rend_type: 9,
+            stoke_width: (block_area::EaseType::OutQuart.ease(f64::from(ready_progress)) * 10.0)
+                as f32,
+            position_element_count: vertices.len() as u32,
+        }
+        .to_bytes(),
+    );
+    align_to_4_bytes(wrapped_buffer);
+    wrapped_buffer.write(&vertices);
+}
+
+fn write_block_area_vertexes(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    vertex_pack: (Vec<f64>, Vec<u32>),
+    time_state: BlockAreaTimeState,
+    ready_progress: f32,
+) {
+    let (vertices, vertex_indices) = vertex_pack;
+    let vertices_slice = vertices
+        .into_iter()
+        .map(|it| it as f32)
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let vertex_indices_slice = vertex_indices
+        .into_iter()
+        .map(|it| it as u16)
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    wrapped_buffer.write(
+        RendBlockAreaPolygon {
+            rend_type: 8,
+            vertex_len: vertices_slice.len() as u32,
+            vertex_index_len: vertex_indices_slice.len() as u32,
+            ready_progress,
+            time_state: time_state as i8,
+        }
+        .to_bytes(),
+    );
+    align_to_4_bytes(wrapped_buffer);
+    wrapped_buffer.write(&vertices_slice);
+    wrapped_buffer.write(&vertex_indices_slice);
+}
+
+fn align_to_4_bytes(wrapped_buffer: &mut impl BufferWithCursor) {
+    let cursor_offset = (4 - wrapped_buffer.cursor() % 4) % 4;
+    wrapped_buffer.write(&std::iter::repeat_n(0, cursor_offset).collect::<Vec<_>>());
 }

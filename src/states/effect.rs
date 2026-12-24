@@ -19,12 +19,11 @@ pub struct SplashEffect {
     pub tint_type: i8,
 }
 
-#[allow(clippy::struct_field_names)]
 #[derive(Default)]
 pub struct SoundEffect {
-    pub tap_count: i8,
-    pub drag_count: i8,
-    pub flick_count: i8,
+    pub taps: i8,
+    pub drags: i8,
+    pub flicks: i8,
 }
 
 impl Default for HitEffect {
@@ -154,16 +153,16 @@ pub fn new_click_effect(seed: f64, x: f64, y: f64, tint_type: i8) {
 
 pub fn clear_sound_effect() {
     SOUND_POOL.with_borrow_mut(|sounds| {
-        sounds.tap_count = 0;
-        sounds.drag_count = 0;
-        sounds.flick_count = 0;
+        sounds.taps = 0;
+        sounds.drags = 0;
+        sounds.flicks = 0;
     });
 }
 
 pub fn new_sound_effect(note_type: NoteType) {
     SOUND_POOL.with_borrow_mut(|sounds| match note_type {
-        NoteType::Tap | NoteType::Hold => sounds.tap_count += 1,
-        NoteType::Drag => sounds.drag_count += 1,
-        NoteType::Flick => sounds.flick_count += 1,
+        NoteType::Tap | NoteType::Hold => sounds.taps += 1,
+        NoteType::Drag => sounds.drags += 1,
+        NoteType::Flick => sounds.flicks += 1,
     });
 }
