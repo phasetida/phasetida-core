@@ -138,7 +138,7 @@ fn internal_refresh_chart_statistics(
             })
     });
     let total_notes = flatten_index.len();
-    let accurate = (f64::from(judge_results.0) + f64::from(judge_results.1) * 0.65)
+    let accurate = f64::from(judge_results.1).mul_add(0.65, f64::from(judge_results.0))
         / f64::from(total_notes as u32);
     let score = (f64::from(max_combo) / f64::from(total_notes as u32))
         .mul_add(100_000.0, accurate * 900_000.0);
