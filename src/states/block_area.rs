@@ -3,10 +3,9 @@
 //! Thank you!
 
 use geo::{Coord, LineString, Polygon};
-use meshopt::{remap_index_buffer, remap_vertex_buffer};
 use num_enum::TryFromPrimitive;
 
-use crate::BLOCK_AREA_STATES;
+use crate::{BLOCK_AREA_STATES, mesh_opt::dedup_earcut_f64};
 
 #[derive(Default)]
 pub struct BlockAreaData {
@@ -178,29 +177,8 @@ pub fn polygon_to_vertexes(polygon: &Polygon) -> Result<(Vec<f64>, Vec<u32>), ea
     let combined = std::iter::once(outer).chain(inner).collect::<Vec<_>>();
     let (vertices, holes, dimensions) = earcutr::flatten(&combined);
     let vertex_indices = earcutr::earcut::<f64>(&vertices, &holes, dimensions)?;
-    Ok(optimize_vertices(&vertices, &vertex_indices))
-}
-
-fn optimize_vertices(vertices: &[f64], indices: &[usize]) -> (Vec<f64>, Vec<u32>) {
-    #[derive(Clone, Default)]
-    #[repr(C)]
-    struct Vertex {
-        x: f64,
-        y: f64,
-    }
-    let vertices = vertices
-        .windows(2)
-        .step_by(2)
-        .map(|it| Vertex { x: it[0], y: it[1] })
-        .collect::<Vec<_>>();
-    let indices = indices.iter().map(|it| *it as u32).collect::<Vec<_>>();
-    let (vertex_count, remap) = meshopt::generate_vertex_remap(&vertices, Some(&indices));
-    let new_vertices = remap_vertex_buffer(&vertices, vertex_count, &remap)
-        .into_iter()
-        .flat_map(|it| [it.x, it.y])
-        .collect::<Vec<_>>();
-    let new_indices = remap_index_buffer(Some(&indices), vertex_count, &remap);
-    (new_vertices, new_indices)
+    let (ov, oi) = dedup_earcut_f64(&vertices, &vertex_indices);
+    Ok((ov.into_flattened(), oi))
 }
 
 fn lerp_coord(a: Coord<f64>, b: Coord<f64>, t: f64) -> Coord<f64> {

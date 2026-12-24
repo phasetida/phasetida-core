@@ -20,6 +20,7 @@ mod chart;
 mod draw;
 mod input;
 mod math;
+mod mesh_opt;
 mod renders;
 mod states;
 
