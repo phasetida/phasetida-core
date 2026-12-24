@@ -4,7 +4,7 @@ use crate::chart::{Note, NoteType};
 use crate::math::{self, Point, Rect};
 use crate::renders::{
     self, Dense, RendBlockAreaBorder, RendBlockAreaDebugPos, RendBlockAreaPolygon, RendClickEffect,
-    RendNote, RendPoint, RendSound, RendSplashEffect, RendStatistics,
+    RendNote, RendSound, RendSplashEffect, RendStatistics, RendTouchPoint,
 };
 use crate::states::block_area::{self, BlockAreaData, BlockAreaTimeState};
 use crate::states::effect::{HitEffect, SoundEffect, SplashEffect};
@@ -102,10 +102,11 @@ pub fn process_state_to_drawable(wrapped_buffer: &mut impl BufferWithCursor) {
                     continue;
                 }
                 wrapped_buffer.write(
-                    RendPoint {
+                    RendTouchPoint {
                         rend_type: 4,
                         x: it.x,
                         y: it.y,
+                        touched_block_area: it.touched_block_area.into(),
                     }
                     .to_bytes(),
                 );
@@ -117,7 +118,7 @@ pub fn process_state_to_drawable(wrapped_buffer: &mut impl BufferWithCursor) {
                 BlockAreaTimeState::Ready,
                 BlockAreaTimeState::Active,
             ] {
-                write_block_area(wrapped_buffer, data.as_ref(), time_state, world_rect);
+                write_block_area(wrapped_buffer, data.as_ref(), time_state);
             }
         });
         wrapped_buffer.write(&[0]);
@@ -478,7 +479,6 @@ fn write_block_area(
     wrapped_buffer: &mut impl BufferWithCursor,
     states: &[BlockAreaData],
     time_state: BlockAreaTimeState,
-    world_rect: &Rect,
 ) {
     // 哦先生，这可要算不少时间
     if time_state == BlockAreaTimeState::Ready {
@@ -491,7 +491,6 @@ fn write_block_area(
                 &it.state.polygon,
                 it.state.ready_progress as f32,
                 time_state,
-                world_rect,
             );
         }
     } else {
@@ -514,13 +513,7 @@ fn write_block_area(
                 .map(|it| &it.state.polygon),
         ));
         for polygon in multi_polygon {
-            write_block_area_polygon(
-                wrapped_buffer,
-                &polygon,
-                ready_progress,
-                time_state,
-                world_rect,
-            );
+            write_block_area_polygon(wrapped_buffer, &polygon, ready_progress, time_state);
         }
     }
     for (i, it) in states
@@ -534,7 +527,7 @@ fn write_block_area(
                 rend_type: 10,
                 index: i as u32,
                 x: centroid.x() as f32,
-                y: (world_rect.height - centroid.y()) as f32,
+                y: centroid.y() as f32,
             }
             .to_bytes(),
         );
@@ -546,44 +539,35 @@ fn write_block_area_polygon(
     polygon: &Polygon,
     ready_progress: f32,
     time_state: BlockAreaTimeState,
-    world_rect: &Rect,
 ) {
-    if let Ok(vertex_pack) = block_area::polygon_to_vertexes(polygon, world_rect) {
+    if let Ok(vertex_pack) = block_area::polygon_to_vertexes(polygon) {
         write_block_area_vertexes(wrapped_buffer, vertex_pack, time_state, ready_progress);
     }
-    write_block_area_stokes(wrapped_buffer, polygon, ready_progress, world_rect);
+    write_block_area_stokes(wrapped_buffer, polygon, ready_progress);
 }
 
 fn write_block_area_stokes(
     wrapped_buffer: &mut impl BufferWithCursor,
     polygon: &Polygon,
     ready_progress: f32,
-    world_rect: &Rect,
 ) {
     let interiors = polygon.interiors();
     let exterior = polygon.exterior();
     for inner in interiors {
-        write_block_area_stoke(wrapped_buffer, inner, ready_progress, world_rect);
+        write_block_area_stoke(wrapped_buffer, inner, ready_progress);
     }
-    write_block_area_stoke(wrapped_buffer, exterior, ready_progress, world_rect);
+    write_block_area_stoke(wrapped_buffer, exterior, ready_progress);
 }
 
 fn write_block_area_stoke(
     wrapped_buffer: &mut impl BufferWithCursor,
     line_string: &LineString,
     ready_progress: f32,
-    world_rect: &Rect,
 ) {
-    let mut vertices = line_string
+    let vertices = line_string
         .0
         .iter()
         .flat_map(|it| [it.x, it.y])
-        .collect::<Vec<_>>();
-    for y in vertices.iter_mut().skip(1).step_by(2) {
-        *y = world_rect.height - *y;
-    }
-    let vertices = vertices
-        .into_iter()
         .map(|it| it as f32)
         .flat_map(f32::to_le_bytes)
         .collect::<Vec<_>>();

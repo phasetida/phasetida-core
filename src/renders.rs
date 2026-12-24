@@ -29,10 +29,11 @@ pub struct RendClickEffect {
 }
 
 #[repr(C, packed)]
-pub struct RendPoint {
+pub struct RendTouchPoint {
     pub rend_type: i8,
     pub x: f32,
     pub y: f32,
+    pub touched_block_area: u8,
 }
 
 #[repr(C, packed)]
@@ -107,7 +108,7 @@ pub trait Dense {
 impl Dense for RendLine {}
 impl Dense for RendNote {}
 impl Dense for RendClickEffect {}
-impl Dense for RendPoint {}
+impl Dense for RendTouchPoint {}
 impl Dense for RendStatistics {}
 impl Dense for RendSplashEffect {}
 impl Dense for RendSound {}

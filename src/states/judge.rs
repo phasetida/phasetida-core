@@ -85,8 +85,8 @@ fn tick_line_judge(
         judged |= local_judged;
     }
     for touch in touches.iter_mut() {
-        if touch.enable {
-            touch.touch_valid = false;
+        if touch.can_use() {
+            touch.tap_valid = false;
         }
     }
     judged
@@ -247,7 +247,7 @@ fn tick_flick_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
@@ -327,7 +327,7 @@ fn tick_hold_note_common(
                 || touches.iter().any(|touch| {
                     let (is_in_judge_range, _) =
                         check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-                    is_in_judge_range && touch.enable
+                    is_in_judge_range && touch.can_use()
                 })
                 || note.note.hold_time + f64::from(note.note.time) - 16.0 <= current_tick
             {
@@ -385,16 +385,16 @@ fn tick_hold_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
             check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-        if is_in_judge_range && touch.touch_valid {
+        if is_in_judge_range && touch.tap_valid {
             if judge_result != NoteScore::Perfect && judge_result != NoteScore::Good {
                 continue;
             }
-            touch.touch_valid = false;
+            touch.tap_valid = false;
             note.extra_score = judge_result;
             states::effect::new_sound_effect(NoteType::Hold);
             return false;
@@ -447,7 +447,7 @@ fn tick_drag_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, _) =
@@ -481,13 +481,13 @@ fn tick_tap_note(
         return true;
     }
     for touch in touches {
-        if !touch.enable {
+        if !touch.can_use() {
             continue;
         }
         let (is_in_judge_range, (root_x, root_y)) =
             check_point_in_judge_range(line_state, &note.note, touch, world_rect);
-        if is_in_judge_range && touch.touch_valid {
-            touch.touch_valid = false;
+        if is_in_judge_range && touch.tap_valid {
+            touch.tap_valid = false;
             note.score = judge_result;
             states::effect::new_sound_effect(NoteType::Tap);
             create_splash(current_tick, root_x, root_y, judge_result);

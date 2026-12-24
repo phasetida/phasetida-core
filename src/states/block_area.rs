@@ -6,7 +6,7 @@ use geo::{Coord, LineString, Polygon};
 use meshopt::{remap_index_buffer, remap_vertex_buffer};
 use num_enum::TryFromPrimitive;
 
-use crate::{BLOCK_AREA_STATES, math};
+use crate::BLOCK_AREA_STATES;
 
 #[derive(Default)]
 pub struct BlockAreaData {
@@ -165,10 +165,7 @@ pub fn tick_block_areas(time_in_second: f64) {
     });
 }
 
-pub fn polygon_to_vertexes(
-    polygon: &Polygon,
-    world_rect: &math::Rect,
-) -> Result<(Vec<f64>, Vec<u32>), earcutr::Error> {
+pub fn polygon_to_vertexes(polygon: &Polygon) -> Result<(Vec<f64>, Vec<u32>), earcutr::Error> {
     let outer = polygon
         .exterior()
         .coords()
@@ -179,11 +176,8 @@ pub fn polygon_to_vertexes(
         .iter()
         .map(|it| it.coords().map(|it| vec![it.x, it.y]).collect::<Vec<_>>());
     let combined = std::iter::once(outer).chain(inner).collect::<Vec<_>>();
-    let (mut vertices, holes, dimensions) = earcutr::flatten(&combined);
+    let (vertices, holes, dimensions) = earcutr::flatten(&combined);
     let vertex_indices = earcutr::earcut::<f64>(&vertices, &holes, dimensions)?;
-    for y in vertices.iter_mut().skip(1).step_by(2) {
-        *y = world_rect.height - *y;
-    }
     Ok(optimize_vertices(&vertices, &vertex_indices))
 }
 

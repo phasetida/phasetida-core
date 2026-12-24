@@ -137,12 +137,17 @@ fn transform(
     });
     let final_center = center + move_delta + half;
     let (sx, sy) = (scale.x.abs(), scale.y.abs());
-    polygon.map_coords(|it| {
-        (it - init_center)
-            .scale(&Coord::zero(), sx, sy)
-            .rotate(&Coord::zero(), rotate)
-            + final_center
-    })
+    polygon
+        .map_coords(|it| {
+            (it - init_center)
+                .scale(&Coord::zero(), sx, sy)
+                .rotate(&Coord::zero(), rotate)
+                + final_center
+        })
+        .map_coords(|it| Coord {
+            x: it.x,
+            y: world_rect.height - it.y,
+        })
 }
 
 fn ease_lerp(start: f64, end: f64, ease_raw: u32, time: f64) -> f64 {

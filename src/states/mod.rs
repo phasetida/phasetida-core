@@ -13,7 +13,6 @@ use serde::Serialize;
 use crate::{
     LINE_STATES, WORLD_RECT,
     chart::{self},
-    states::block_area::tick_block_areas,
 };
 
 #[derive(Default)]
@@ -167,11 +166,17 @@ pub fn reset_note_state(before_time_in_second: f64) {
 }
 
 /// Ticking all states, including lines, judges and chart statistics
-pub fn tick_all(time_in_second: f64, delta_time_in_second: f64, auto: bool) {
+pub fn tick_all(
+    time_in_second: f64,
+    delta_time_in_second: f64,
+    auto: bool,
+    judge_ignore_block_area: bool,
+) {
     WORLD_RECT.with_borrow(|world_rect| {
         lines::tick_lines(time_in_second, world_rect);
         effect::tick_effect(delta_time_in_second);
-        tick_block_areas(time_in_second);
+        block_area::tick_block_areas(time_in_second);
+        input::tick_touches_in_block_area(judge_ignore_block_area);
         if judge::tick_lines_judge(delta_time_in_second, auto, world_rect) {
             statistics::refresh_chart_statistics();
         }

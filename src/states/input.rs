@@ -1,4 +1,4 @@
-use crate::TOUCH_STATES;
+use crate::{BLOCK_AREA_STATES, TOUCH_STATES};
 
 /// Set a touch point as enabled
 pub fn set_touch_down(id: usize, x: f32, y: f32) {
@@ -33,5 +33,19 @@ pub fn clear_touch() {
         for touch in it.iter_mut() {
             touch.enable = false;
         }
+    });
+}
+
+pub fn tick_touches_in_block_area(ignore_block_area: bool) {
+    TOUCH_STATES.with_borrow_mut(|it| {
+        BLOCK_AREA_STATES.with_borrow(|block_areas| {
+            for touch in it.iter_mut() {
+                if ignore_block_area {
+                    touch.touched_block_area = false;
+                    continue;
+                }
+                touch.judge_in_block_area(block_areas);
+            }
+        });
     });
 }
