@@ -192,17 +192,23 @@ pub struct BlockArea {
     pub scale_events: Vec<BlockAreaScaleEvent>,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Debug, Deserialize, Clone)]
 pub struct BlockAreaPosition {
     pub x: f64,
     pub y: f64,
 }
 
+impl Default for BlockAreaPosition {
+    fn default() -> Self {
+        Self { x: 0.5, y: 0.5 }
+    }
+}
+
 impl BlockAreaPosition {
-    pub fn to_coord(&self, world_rect: &math::Rect) -> geo::Coord {
+    pub fn to_coord(&self, rect: &math::Rect) -> geo::Coord {
         geo::Coord {
-            x: self.x * world_rect.width,
-            y: self.y * world_rect.height,
+            x: (self.x - 0.5) * rect.width,
+            y: (self.y - 0.5) * rect.height,
         }
     }
 }

@@ -35,6 +35,14 @@ impl Rect {
     pub fn get_unit_height(&self) -> f64 {
         self.height * 0.6
     }
+
+    pub fn mul(&self, sx: f64, sy: f64) -> Self {
+        Self {
+            width: self.width * sx,
+            height: self.height * sy,
+            ..*self
+        }
+    }
 }
 
 enum Gx {
@@ -50,7 +58,7 @@ fn get_gx(valid_degree: f64) -> Gx {
         45.0..=135.0 => Gx::Ii,
         135.0..=225.0 => Gx::Iii,
         225.0..=315.0 => Gx::Iv,
-        _ => panic!(""),
+        _ => panic!("degree is not valid"),
     }
 }
 

@@ -1,12 +1,12 @@
-use geo::{BooleanOps, Centroid, Polygon, unary_union};
+use geo::{BooleanOps, Centroid, LineString, Polygon, unary_union};
 
 use crate::chart::{Note, NoteType};
 use crate::math::{self, Point, Rect};
 use crate::renders::{
-    self, Dense, RendBlockAreaDebugPos, RendBlockAreaPolygon, RendClickEffect, RendNote, RendPoint,
-    RendSound, RendSplashEffect, RendStatistics,
+    self, Dense, RendBlockAreaBorder, RendBlockAreaDebugPos, RendBlockAreaPolygon, RendClickEffect,
+    RendNote, RendPoint, RendSound, RendSplashEffect, RendStatistics,
 };
-use crate::states::block_area::{BlockAreaData, BlockAreaTimeState};
+use crate::states::block_area::{self, BlockAreaData, BlockAreaTimeState};
 use crate::states::effect::{HitEffect, SoundEffect, SplashEffect};
 use crate::states::{LineData, LineState, NoteScore, NoteState};
 use crate::{
@@ -128,9 +128,9 @@ fn write_sound_effects(wrapped_buffer: &mut impl BufferWithCursor, states: &Soun
     wrapped_buffer.write(
         RendSound {
             rend_type: 7,
-            tap_sound: states.tap_count,
-            drag_sound: states.drag_count,
-            flick_sound: states.flick_count,
+            tap_sound: states.taps,
+            drag_sound: states.drags,
+            flick_sound: states.flicks,
         }
         .to_bytes(),
     );
@@ -531,7 +531,7 @@ fn write_block_area(
         let centroid = it.state.polygon.centroid().expect("should exist");
         wrapped_buffer.write(
             RendBlockAreaDebugPos {
-                rend_type: 9,
+                rend_type: 10,
                 index: i as u32,
                 x: centroid.x() as f32,
                 y: (world_rect.height - centroid.y()) as f32,
@@ -548,70 +548,91 @@ fn write_block_area_polygon(
     time_state: BlockAreaTimeState,
     world_rect: &Rect,
 ) {
-    let outer = polygon
-        .exterior()
-        .coords()
-        .map(|it| vec![it.x, it.y])
-        .collect::<Vec<_>>();
-    let inner = polygon
-        .interiors()
+    if let Ok(vertex_pack) = block_area::polygon_to_vertexes(polygon, world_rect) {
+        write_block_area_vertexes(wrapped_buffer, vertex_pack, time_state, ready_progress);
+    }
+    write_block_area_stokes(wrapped_buffer, polygon, ready_progress, world_rect);
+}
+
+fn write_block_area_stokes(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    polygon: &Polygon,
+    ready_progress: f32,
+    world_rect: &Rect,
+) {
+    let interiors = polygon.interiors();
+    let exterior = polygon.exterior();
+    for inner in interiors {
+        write_block_area_stoke(wrapped_buffer, inner, ready_progress, world_rect);
+    }
+    write_block_area_stoke(wrapped_buffer, exterior, ready_progress, world_rect);
+}
+
+fn write_block_area_stoke(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    line_string: &LineString,
+    ready_progress: f32,
+    world_rect: &Rect,
+) {
+    let mut vertices = line_string
+        .0
         .iter()
-        .map(|it| it.coords().map(|it| vec![it.x, it.y]).collect::<Vec<_>>());
-    let combined = std::iter::once(outer).chain(inner).collect::<Vec<_>>();
-    let (vertices, holes, dimensions) = earcutr::flatten(&combined);
-    let vertex_indices = match earcutr::earcut::<f64>(&vertices, &holes, dimensions) {
-        Ok(x) => x,
-        Err(e) => {
-            println!("{e:?}");
-            return;
-        }
-    };
-    let (mut opt_vertices, opt_vertex_indices) = (vertices, vertex_indices);
-    for y in opt_vertices.iter_mut().skip(1).step_by(2) {
+        .flat_map(|it| [it.x, it.y])
+        .collect::<Vec<_>>();
+    for y in vertices.iter_mut().skip(1).step_by(2) {
         *y = world_rect.height - *y;
     }
+    let vertices = vertices
+        .into_iter()
+        .map(|it| it as f32)
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    wrapped_buffer.write(
+        RendBlockAreaBorder {
+            rend_type: 9,
+            stoke_width: (block_area::EaseType::OutQuart.ease(f64::from(ready_progress)) * 10.0)
+                as f32,
+            position_element_count: vertices.len() as u32,
+        }
+        .to_bytes(),
+    );
+    align_to_4_bytes(wrapped_buffer);
+    wrapped_buffer.write(&vertices);
+}
+
+fn write_block_area_vertexes(
+    wrapped_buffer: &mut impl BufferWithCursor,
+    vertex_pack: (Vec<f64>, Vec<u32>),
+    time_state: BlockAreaTimeState,
+    ready_progress: f32,
+) {
+    let (vertices, vertex_indices) = vertex_pack;
+    let vertices_slice = vertices
+        .into_iter()
+        .map(|it| it as f32)
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let vertex_indices_slice = vertex_indices
+        .into_iter()
+        .map(|it| it as u16)
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
     wrapped_buffer.write(
         RendBlockAreaPolygon {
             rend_type: 8,
-            vertex_element_count: opt_vertices.len() as u32,
-            vertex_index_count: opt_vertex_indices.len() as u32,
+            vertex_len: vertices_slice.len() as u32,
+            vertex_index_len: vertex_indices_slice.len() as u32,
             ready_progress,
             time_state: time_state as i8,
         }
         .to_bytes(),
     );
-    let cursor_offset = (4 - wrapped_buffer.cursor() % 4) % 4;
-    wrapped_buffer.write(&std::iter::repeat_n(0, cursor_offset).collect::<Vec<_>>());
-    wrapped_buffer.write(
-        &opt_vertices
-            .into_iter()
-            .map(|it| it as f32)
-            .flat_map(f32::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    wrapped_buffer.write(
-        &opt_vertex_indices
-            .into_iter()
-            .map(|it| it as u16)
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
+    align_to_4_bytes(wrapped_buffer);
+    wrapped_buffer.write(&vertices_slice);
+    wrapped_buffer.write(&vertex_indices_slice);
 }
 
-// fn optimize_vertices(vertices: Vec<f64>, indices: &[usize]) -> (Vec<f64>, Vec<u32>) {
-//     #[repr(C)]
-//     struct Vertex {
-//         x: f64,
-//         y: f64,
-//     }
-//     let vertices = vertices
-//         .windows(2)
-//         .step_by(2)
-//         .map(|it| Vertex { x: it[0], y: it[1] })
-//         .collect::<Vec<_>>();
-//     let indices = indices.iter().map(|it| *it as u32).collect::<Vec<_>>();
-//     let (vertex_count, remap) = meshopt::generate_vertex_remap(vertices, Some(&indices));
-//     let new_vertices = remap_vertex_buffer(vertices, vertex_count, &remap);
-//     let new_indices = remap_index_buffer(Some(&indices), vertex_count, &remap);
-//     (new_vertices, new_indices)
-// }
+fn align_to_4_bytes(wrapped_buffer: &mut impl BufferWithCursor) {
+    let cursor_offset = (4 - wrapped_buffer.cursor() % 4) % 4;
+    wrapped_buffer.write(&std::iter::repeat_n(0, cursor_offset).collect::<Vec<_>>());
+}

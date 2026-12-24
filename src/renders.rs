@@ -65,12 +65,21 @@ pub struct RendSound {
 pub struct RendBlockAreaPolygon {
     pub rend_type: i8,
     pub time_state: i8,
-    pub vertex_element_count: u32,
-    pub vertex_index_count: u32,
+    pub vertex_len: u32,
+    pub vertex_index_len: u32,
     pub ready_progress: f32,
     // [Fill to align 4 byte]
     // [Vertexes as f32]
     // [Vertex index as u16]
+}
+
+#[repr(C, packed)]
+pub struct RendBlockAreaBorder {
+    pub rend_type: i8,
+    pub stoke_width: f32,
+    pub position_element_count: u32,
+    // [Fill to align 4 byte]
+    // [Vertexes as f32]
 }
 
 #[repr(C, packed)]
@@ -103,4 +112,5 @@ impl Dense for RendStatistics {}
 impl Dense for RendSplashEffect {}
 impl Dense for RendSound {}
 impl Dense for RendBlockAreaPolygon {}
+impl Dense for RendBlockAreaBorder {}
 impl Dense for RendBlockAreaDebugPos {}

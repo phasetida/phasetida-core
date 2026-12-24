@@ -2,12 +2,11 @@
 //!
 //! Thank you!
 
-use geo::{
-    Coord, Distance, Euclidean, LineString, LinesIter, Polygon, line_measures::LengthMeasurable,
-};
+use geo::{Coord, LineString, Polygon};
+use meshopt::{remap_index_buffer, remap_vertex_buffer};
 use num_enum::TryFromPrimitive;
 
-use crate::BLOCK_AREA_STATES;
+use crate::{BLOCK_AREA_STATES, math};
 
 #[derive(Default)]
 pub struct BlockAreaData {
@@ -165,59 +164,48 @@ pub fn tick_block_areas(time_in_second: f64) {
     });
 }
 
-struct ArcTable<'a> {
-    pts: &'a Vec<Coord<f64>>,
-    cum: Vec<f64>,
-    total: f64,
+pub fn polygon_to_vertexes(
+    polygon: &Polygon,
+    world_rect: &math::Rect,
+) -> Result<(Vec<f64>, Vec<u32>), earcutr::Error> {
+    let outer = polygon
+        .exterior()
+        .coords()
+        .map(|it| vec![it.x, it.y])
+        .collect::<Vec<_>>();
+    let inner = polygon
+        .interiors()
+        .iter()
+        .map(|it| it.coords().map(|it| vec![it.x, it.y]).collect::<Vec<_>>());
+    let combined = std::iter::once(outer).chain(inner).collect::<Vec<_>>();
+    let (mut vertices, holes, dimensions) = earcutr::flatten(&combined);
+    let vertex_indices = earcutr::earcut::<f64>(&vertices, &holes, dimensions)?;
+    for y in vertices.iter_mut().skip(1).step_by(2) {
+        *y = world_rect.height - *y;
+    }
+    Ok(optimize_vertices(&vertices, &vertex_indices))
 }
 
-impl<'a> ArcTable<'a> {
-    fn new(ring: &'a LineString<f64>) -> Self {
-        let lines = ring.lines_iter();
-        let mut cum = vec![0.0];
-        let mut total = 0.0;
-        for line in lines {
-            total += line.length(&Euclidean);
-            cum.push(total);
-        }
-        Self {
-            pts: &ring.0,
-            cum,
-            total,
-        }
+fn optimize_vertices(vertices: &[f64], indices: &[usize]) -> (Vec<f64>, Vec<u32>) {
+    #[derive(Clone, Default)]
+    #[repr(C)]
+    struct Vertex {
+        x: f64,
+        y: f64,
     }
-
-    fn at(&self, total_distance: f64) -> (Coord<f64>, Coord<f64>) {
-        const EPS: f64 = 1e-9;
-        let distance_within_total = total_distance.rem_euclid(self.total);
-        let base_distance_index = self
-            .cum
-            .partition_point(|&c| c < distance_within_total)
-            .saturating_sub(1);
-        let base_distance_index = base_distance_index.min(self.pts.len() - 2);
-        let segment_length = self.cum[base_distance_index + 1] - self.cum[base_distance_index];
-        let segment_percentage = if segment_length > EPS {
-            (distance_within_total - self.cum[base_distance_index]) / segment_length
-        } else {
-            0.0
-        };
-        let point_a = self.pts[base_distance_index];
-        let point_b = self.pts[base_distance_index + 1];
-        let point_target = Coord {
-            x: (point_b.x - point_a.x).mul_add(segment_percentage, point_a.x),
-            y: (point_b.y - point_a.y).mul_add(segment_percentage, point_a.y),
-        };
-        let len = Euclidean.distance(point_a, point_b);
-        let unit_vector = if len > EPS {
-            Coord {
-                x: (point_b.x - point_a.x) / len,
-                y: (point_b.y - point_a.y) / len,
-            }
-        } else {
-            Coord { x: 1.0, y: 0.0 }
-        };
-        (point_target, unit_vector)
-    }
+    let vertices = vertices
+        .windows(2)
+        .step_by(2)
+        .map(|it| Vertex { x: it[0], y: it[1] })
+        .collect::<Vec<_>>();
+    let indices = indices.iter().map(|it| *it as u32).collect::<Vec<_>>();
+    let (vertex_count, remap) = meshopt::generate_vertex_remap(&vertices, Some(&indices));
+    let new_vertices = remap_vertex_buffer(&vertices, vertex_count, &remap)
+        .into_iter()
+        .flat_map(|it| [it.x, it.y])
+        .collect::<Vec<_>>();
+    let new_indices = remap_index_buffer(Some(&indices), vertex_count, &remap);
+    (new_vertices, new_indices)
 }
 
 fn lerp_coord(a: Coord<f64>, b: Coord<f64>, t: f64) -> Coord<f64> {
@@ -239,24 +227,18 @@ fn lerp_quad_polygon(a: &Polygon<f64>, b: &Polygon<f64>, t: f64) -> Polygon<f64>
 }
 
 pub trait Transform {
-    fn translate(self, delta: &Coord) -> Self;
     fn scale(self, anchor: &Coord, scale_x: f64, scale_y: f64) -> Self;
     fn rotate(self, anchor: &Coord, degrees: f64) -> Self;
 }
 
 impl Transform for Coord {
-    fn translate(self, delta: &Coord) -> Self {
-        Self {
-            x: self.x + delta.x,
-            y: self.y + delta.y,
-        }
-    }
     fn scale(self, anchor: &Coord, scale_x: f64, scale_y: f64) -> Self {
         Self {
             x: (self.x - anchor.x).mul_add(scale_x, anchor.x),
             y: (self.y - anchor.y).mul_add(scale_y, anchor.y),
         }
     }
+
     fn rotate(self, anchor: &Coord, degrees: f64) -> Self {
         let radians = degrees.to_radians();
         let (sin, cos) = radians.sin_cos();

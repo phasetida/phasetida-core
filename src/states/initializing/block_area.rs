@@ -1,22 +1,11 @@
-use geo::{Coord, MapCoords, Polygon};
+use geo::{BallTreePoint, Centroid, Coord, MapCoords, Polygon};
 
 use crate::{
     BLOCK_AREA_STATES,
-    chart::{
-        self, BlockArea, BlockAreaMoveEvent, BlockAreaPosition, BlockAreaRotateEvent,
-        BlockAreaScaleEvent, BlockAreaTrait,
-    },
+    chart::{self, BlockArea, BlockAreaPosition, BlockAreaTrait},
     math,
     states::block_area::{BlockAreaData, EaseType, Transform},
 };
-
-struct Sample {
-    position: BlockAreaPosition,
-    rotate_anchor: BlockAreaPosition,
-    rotate: f64,
-    scale_anchor: BlockAreaPosition,
-    scale: BlockAreaPosition,
-}
 
 // 已完成今日……
 const SAMPLE_FREQUENCY: u32 = 325;
@@ -41,8 +30,7 @@ pub fn init_block_area(chart: &chart::Chart, world_rect: &math::Rect) {
             let init_polygon = get_init_polygon(block_area, world_rect);
             for sample_i in 0..SAMPLE_FREQUENCY {
                 let time = f64::from(sample_i).mul_add(sample_step, block_area.appear_time);
-                let sample = take_sample(block_area, time);
-                let polygon = apply_transform(block_area, &init_polygon, &sample, world_rect);
+                let polygon = transform(&init_polygon, block_area, time, world_rect);
                 data.events.push((time, polygon));
             }
             data_sink.push(data);
@@ -78,189 +66,146 @@ fn get_init_polygon(block_area: &BlockArea, world_rect: &math::Rect) -> Polygon 
     Polygon::new(exterior.into(), vec![])
 }
 
-fn apply_transform(
-    block_area: &BlockArea,
+pub fn safe_div(a: f64, b: f64) -> f64 {
+    let abs_b = b.abs().max(0.0);
+    let threshold = (abs_b * 1e-6).max(f64::EPSILON);
+    if threshold <= abs_b { a / b } else { 1.0 }
+}
+
+fn transform(
     polygon: &Polygon,
-    sample: &Sample,
+    block_area: &BlockArea,
+    time: f64,
     world_rect: &math::Rect,
 ) -> Polygon {
-    let Sample {
-        position,
-        rotate_anchor,
-        rotate,
-        scale_anchor,
-        scale,
-    } = sample;
-    let top_right = &block_area.top_right_percentage;
-    let bottom_left = &block_area.bottom_left_percentage;
-    let origin = Coord {
-        x: f64::midpoint(top_right.x, bottom_left.x) * world_rect.width,
-        y: f64::midpoint(top_right.y, bottom_left.y) * world_rect.height,
+    let init_center = polygon.centroid().expect("should have center").coord();
+    let half = Coord {
+        x: world_rect.width / 2.0,
+        y: world_rect.height / 2.0,
     };
-    let center = Coord {
-        x: 0.5 * world_rect.width,
-        y: 0.5 * world_rect.height,
-    };
-    polygon.map_coords(|coord| {
-        coord
-            .translate(&-origin)
-            .translate(&center)
-            .scale(&scale_anchor.to_coord(world_rect), scale.x, scale.y)
-            .rotate(&rotate_anchor.to_coord(world_rect), *rotate)
-            .translate(&-center)
-            .translate(&position.to_coord(world_rect))
+    let init_world_center = init_center - half;
+    let (center, scale) = fold_events(
+        init_world_center,
+        &block_area.scale_events,
+        time,
+        BlockAreaPosition { x: 1.0, y: 1.0 },
+        |e| e.scale.clone(),
+        |a, b, t| ease_pos(&a.scale, &b.scale, a.ease_type_x, a.ease_type_y, t),
+        |c, cur, target| {
+            c.scale(
+                &cur.anchor.to_coord(world_rect),
+                safe_div(target.x, cur.scale.x),
+                safe_div(target.y, cur.scale.y),
+            )
+        },
+    );
+    let (center, rotate) = fold_events(
+        center,
+        &block_area.rotate_events,
+        time,
+        0.0,
+        |e| e.rotation,
+        |a, b, t| ease_lerp(a.rotation, b.rotation, a.ease_type, t),
+        |c, cur, &target| c.rotate(&cur.anchor.to_coord(world_rect), target - cur.rotation),
+    );
+    let move_delta = sample_events(
+        &block_area.move_events,
+        time,
+        |e| e.end_position.clone(),
+        |a, b, t| {
+            ease_pos(
+                &a.end_position,
+                &b.end_position,
+                a.ease_type_x,
+                a.ease_type_y,
+                t,
+            )
+        },
+    )
+    .map_or_else(Coord::zero, |pos| {
+        pos.to_coord(world_rect) - init_world_center
+    });
+    let final_center = center + move_delta + half;
+    let (sx, sy) = (scale.x.abs(), scale.y.abs());
+    polygon.map_coords(|it| {
+        (it - init_center)
+            .scale(&Coord::zero(), sx, sy)
+            .rotate(&Coord::zero(), rotate)
+            + final_center
     })
 }
 
-fn take_sample(block_area: &BlockArea, time: f64) -> Sample {
-    let move_frame = get_key_frame(&block_area.move_events, time);
-    let rotate_frame = get_key_frame(&block_area.rotate_events, time);
-    let scale_frame = get_key_frame(&block_area.scale_events, time);
-    let initial_center = BlockAreaPosition {
-        x: f64::midpoint(
-            block_area.top_right_percentage.x,
-            block_area.bottom_left_percentage.x,
-        ),
-        y: f64::midpoint(
-            block_area.top_right_percentage.y,
-            block_area.bottom_left_percentage.y,
-        ),
-    };
-    let position = get_position(move_frame, &initial_center, time);
-    let (rotate_anchor, rotate) = get_rotate(rotate_frame, time);
-    let (scale_anchor, scale) = get_scale(scale_frame, time);
-    Sample {
-        position,
-        rotate_anchor,
-        rotate,
-        scale_anchor,
-        scale,
+fn ease_lerp(start: f64, end: f64, ease_raw: u32, time: f64) -> f64 {
+    let ease = EaseType::try_from(ease_raw).expect("illegal ease type");
+    ease.ease(time).mul_add(end - start, start)
+}
+
+fn ease_pos(
+    a: &BlockAreaPosition,
+    b: &BlockAreaPosition,
+    ease_x: u32,
+    ease_y: u32,
+    t: f64,
+) -> BlockAreaPosition {
+    BlockAreaPosition {
+        x: ease_lerp(a.x, b.x, ease_x, t),
+        y: ease_lerp(a.y, b.y, ease_y, t),
     }
 }
 
-fn get_position(
-    move_frame: Option<(&BlockAreaMoveEvent, Option<&BlockAreaMoveEvent>)>,
-    initial_center: &BlockAreaPosition,
-    time: f64,
-) -> BlockAreaPosition {
-    move_frame.map_or_else(
-        || initial_center.clone(),
-        |(this, option_next)| {
-            let duration = get_frame_duration(this, option_next);
-            let duration_percent = if duration == 0.0 {
-                1.0
-            } else {
-                (time - this.time()) / duration
-            };
-            let this_position = &this.end_position;
-            let ease_type_x = EaseType::try_from(this.ease_type_x).expect("illegal ease type_x");
-            let ease_type_y = EaseType::try_from(this.ease_type_y).expect("illegal ease type_y");
-            option_next.map_or_else(
-                || this_position.clone(),
-                |next| {
-                    let next_position = &next.end_position;
-                    BlockAreaPosition {
-                        x: ease_type_x
-                            .ease(duration_percent)
-                            .mul_add(next_position.x - this_position.x, this_position.x),
-                        y: ease_type_y
-                            .ease(duration_percent)
-                            .mul_add(next_position.y - this_position.y, this_position.y),
-                    }
-                },
-            )
-        },
-    )
+fn duration_percent(start_t: f64, end_t: f64, time: f64) -> f64 {
+    let dt = end_t - start_t;
+    if dt == 0.0 {
+        1.0
+    } else {
+        (time - start_t) / dt
+    }
 }
 
-fn get_rotate(
-    rotate_frame: Option<(&BlockAreaRotateEvent, Option<&BlockAreaRotateEvent>)>,
+fn sample_events<E, V>(
+    events: &[E],
     time: f64,
-) -> (BlockAreaPosition, f64) {
-    rotate_frame.map_or_else(
-        || (BlockAreaPosition::default(), 0.0),
-        |(this, option_next)| {
-            let duration = get_frame_duration(this, option_next);
-            let duration_percent = if duration == 0.0 {
-                1.0
-            } else {
-                (time - this.time()) / duration
-            };
-            let this_rotate = this.rotation;
-            let ease_type = EaseType::try_from(this.ease_type).expect("illegal ease type");
-            option_next.map_or_else(
-                || (this.anchor.clone(), this_rotate),
-                |next| {
-                    let next_rotate = next.rotation;
-                    (
-                        this.anchor.clone(),
-                        ease_type
-                            .ease(duration_percent)
-                            .mul_add(next_rotate - this_rotate, this_rotate),
-                    )
-                },
-            )
-        },
-    )
-}
-
-fn get_scale(
-    scale_frame: Option<(&BlockAreaScaleEvent, Option<&BlockAreaScaleEvent>)>,
-    time: f64,
-) -> (BlockAreaPosition, BlockAreaPosition) {
-    scale_frame.map_or_else(
-        || {
-            (
-                BlockAreaPosition { x: 0.5, y: 0.5 },
-                BlockAreaPosition { x: 1.0, y: 1.0 },
-            )
-        },
-        |(this, option_next)| {
-            let duration = get_frame_duration(this, option_next);
-            let duration_percent = if duration == 0.0 {
-                1.0
-            } else {
-                (time - this.time()) / duration
-            };
-            let this_scale = &this.scale;
-            let ease_type_x = EaseType::try_from(this.ease_type_x).expect("illegal ease type_x");
-            let ease_type_y = EaseType::try_from(this.ease_type_y).expect("illegal ease type_y");
-            option_next.map_or_else(
-                || (this.anchor.clone(), this_scale.clone()),
-                |next| {
-                    let next_scale = &next.scale;
-                    (
-                        this.anchor.clone(),
-                        BlockAreaPosition {
-                            x: ease_type_x
-                                .ease(duration_percent)
-                                .mul_add(next_scale.x - this_scale.x, this_scale.x),
-                            y: ease_type_y
-                                .ease(duration_percent)
-                                .mul_add(next_scale.y - this_scale.y, this_scale.y),
-                        },
-                    )
-                },
-            )
-        },
-    )
-}
-
-fn get_frame_duration<T>(this: &T, option_next: Option<&T>) -> f64
+    extract_value: impl Fn(&E) -> V,
+    interpolator: impl Fn(&E, &E, f64) -> V,
+) -> Option<V>
 where
-    T: BlockAreaTrait,
+    E: BlockAreaTrait,
 {
-    option_next.map_or_else(|| this.time(), BlockAreaTrait::time) - this.time()
+    let idx = events.iter().rposition(|e| e.time() <= time)?;
+    let cur = &events[idx];
+    Some(events.get(idx + 1).map_or_else(
+        || extract_value(cur),
+        |next| interpolator(cur, next, duration_percent(cur.time(), next.time(), time)),
+    ))
 }
 
-fn get_key_frame<T>(events: &[T], time: f64) -> Option<(&T, Option<&T>)>
+fn fold_events<E, V>(
+    center: Coord,
+    events: &[E],
+    time: f64,
+    default: V,
+    value_of: impl Fn(&E) -> V,
+    interpolator: impl Fn(&E, &E, f64) -> V,
+    center_transform: impl Fn(Coord, &E, &V) -> Coord,
+) -> (Coord, V)
 where
-    T: BlockAreaTrait + Clone,
+    E: BlockAreaTrait,
 {
-    events
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, it)| it.time() <= time)
-        .map(|(i, this)| (this, events.get(i + 1)))
+    let mut center = center;
+    let Some(idx) = events.iter().rposition(|e| e.time() <= time) else {
+        return (center, default);
+    };
+    for pair in events.windows(2).take(idx) {
+        center = center_transform(center, &pair[0], &value_of(&pair[1]));
+    }
+    let cur = &events[idx];
+    let val = events.get(idx + 1).map_or_else(
+        || value_of(cur),
+        |next| {
+            let v = interpolator(cur, next, duration_percent(cur.time(), next.time(), time));
+            center = center_transform(center, cur, &v);
+            v
+        },
+    );
+    (center, val)
 }
