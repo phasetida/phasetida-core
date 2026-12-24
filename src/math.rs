@@ -199,8 +199,10 @@ fn get_projection_interval(rect: &Rect, axis_x: f64, axis_y: f64) -> (f64, f64) 
     let vy = ux;
     let half_w = rect.width / 2.0;
     let half_h = rect.height / 2.0;
-    let r = half_w * dot_product(axis_x, axis_y, ux, uy).abs()
-        + half_h * dot_product(axis_x, axis_y, vx, vy).abs();
+    let r = half_w.mul_add(
+        dot_product(axis_x, axis_y, ux, uy).abs(),
+        half_h * dot_product(axis_x, axis_y, vx, vy).abs(),
+    );
     (center_proj - r, center_proj + r)
 }
 

@@ -1,5 +1,7 @@
 //! This file is AI-Generated and stability is unverified
 
+#![allow(clippy::tuple_array_conversions)]
+
 const EMPTY: u32 = u32::MAX;
 
 pub trait VertexKey: Copy {

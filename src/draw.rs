@@ -414,12 +414,14 @@ fn process_hold_note(
         temp_x,
         temp_y,
         math::fix_degree(rotate + if reverse { 90.0 } else { -90.0 }),
-        body_position * world_rect.get_unit_height()
-            + if body_position <= 0.0 {
+        body_position.mul_add(
+            world_rect.get_unit_height(),
+            if body_position <= 0.0 {
                 body_height / 2.0
             } else {
                 0.0
             },
+        ),
     );
     let hold_rect = math::Rect {
         cx: bx,

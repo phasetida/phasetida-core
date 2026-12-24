@@ -401,9 +401,9 @@ impl From<JudgeLineV1> for JudgeLine {
             .into_iter()
             .map(|it| {
                 let start_x = (it.start / 1000.0).floor();
-                let start_y = it.start - start_x * 1000.0;
+                let start_y = start_x.mul_add(-1000.0, it.start);
                 let end_x = (it.end / 1000.0).floor();
-                let end_y = it.end - end_x * 1000.0;
+                let end_y = end_x.mul_add(-1000.0, it.end);
                 Event4 {
                     start_time: it.start_time,
                     end_time: it.end_time,
