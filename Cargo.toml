@@ -9,7 +9,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 earcutr = "0.5.0"
 geo = "0.33.1"
-geo-booleanop = "0.3.2"
 meshopt = "0.6.2"
 num_enum = "0.7.6"
 serde = { version = "1.0.228", features = ["derive"] }
