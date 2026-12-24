@@ -3,12 +3,12 @@ use geo::{BallTreePoint, Centroid, Coord, MapCoords, Polygon};
 use crate::{
     BLOCK_AREA_STATES,
     chart::{self, BlockArea, BlockAreaPosition, BlockAreaTrait},
-    math,
+    math::{self, safe_div},
     states::block_area::{BlockAreaData, EaseType, Transform},
 };
 
 // 已完成今日……
-const SAMPLE_FREQUENCY: u32 = 325;
+const SAMPLE_FREQUENCY: f64 = 30.0;
 
 /// Initialize the block areas from a chart
 pub fn init_block_area(chart: &chart::Chart, world_rect: &math::Rect) {
@@ -26,10 +26,17 @@ pub fn init_block_area(chart: &chart::Chart, world_rect: &math::Rect) {
             data.disappear_time = block_area.disappear_time;
             data.is_subtract = block_area.is_subtract;
             let duration = block_area.disappear_time - block_area.appear_time;
-            let sample_step = duration / f64::from(SAMPLE_FREQUENCY);
+            let sample_step = 1.0 / SAMPLE_FREQUENCY;
             let init_polygon = get_init_polygon(block_area, world_rect);
-            for sample_i in 0..SAMPLE_FREQUENCY {
-                let time = f64::from(sample_i).mul_add(sample_step, block_area.appear_time);
+            let mut times = (0..=(duration * SAMPLE_FREQUENCY).ceil() as i32)
+                .map(|sample_i| f64::from(sample_i).mul_add(sample_step, block_area.appear_time))
+                .chain(block_area.move_events.iter().map(|it| it.time))
+                .chain(block_area.scale_events.iter().map(|it| it.time))
+                .chain(block_area.rotate_events.iter().map(|it| it.time))
+                .collect::<Vec<_>>();
+            times.sort_by(f64::total_cmp);
+            times.dedup();
+            for time in times {
                 let polygon = transform(&init_polygon, block_area, time, world_rect);
                 data.events.push((time, polygon));
             }
@@ -39,8 +46,14 @@ pub fn init_block_area(chart: &chart::Chart, world_rect: &math::Rect) {
 }
 
 fn get_init_polygon(block_area: &BlockArea, world_rect: &math::Rect) -> Polygon {
+    // 接缝很难看，所以……补齐一下？
+    const AMPLIFIER: f64 = 1.0;
     let top_right = &block_area.top_right_percentage;
     let bottom_left = &block_area.bottom_left_percentage;
+    let scale_x =
+        1.0 + AMPLIFIER / (top_right.x - bottom_left.x).abs().max(f64::EPSILON) / world_rect.width;
+    let scale_y =
+        1.0 + AMPLIFIER / (top_right.y - bottom_left.y).abs().max(f64::EPSILON) / world_rect.height;
     let exterior = vec![
         (
             top_right.x * world_rect.width,
@@ -63,13 +76,9 @@ fn get_init_polygon(block_area: &BlockArea, world_rect: &math::Rect) -> Polygon 
             top_right.y * world_rect.height,
         ),
     ];
-    Polygon::new(exterior.into(), vec![])
-}
-
-pub fn safe_div(a: f64, b: f64) -> f64 {
-    let abs_b = b.abs().max(0.0);
-    let threshold = (abs_b * 1e-6).max(f64::EPSILON);
-    if threshold <= abs_b { a / b } else { 1.0 }
+    let polygon = Polygon::new(exterior.into(), vec![]);
+    let center = polygon.centroid().expect("should have center").coord();
+    polygon.map_coords(|it| it.scale(&center, scale_x, scale_y))
 }
 
 fn transform(
@@ -84,8 +93,9 @@ fn transform(
         y: world_rect.height / 2.0,
     };
     let init_world_center = init_center - half;
+    let center = init_world_center;
     let (center, scale) = fold_events(
-        init_world_center,
+        center,
         &block_area.scale_events,
         time,
         BlockAreaPosition { x: 1.0, y: 1.0 },

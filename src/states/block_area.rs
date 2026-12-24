@@ -148,8 +148,9 @@ pub fn tick_block_areas(time_in_second: f64) {
                         let progress_percent = if duration == 0.0 {
                             0.0
                         } else {
-                            (time_in_second - base_time) / duration
-                        };
+                            (time_in_second - base_time) / duration.max(f64::EPSILON)
+                        }
+                        .clamp(0.0, 1.0);
                         lerp_quad_polygon(base_polygon, next_polygon, progress_percent)
                     } else {
                         base_polygon.clone()

@@ -230,3 +230,9 @@ pub fn check_rectangles_overlap(rect1: &Rect, rect2: &Rect) -> bool {
     }
     true
 }
+
+pub fn safe_div(a: f64, b: f64) -> f64 {
+    let abs_b = b.abs().max(0.0);
+    let threshold = (abs_b * 1e-6).max(f64::EPSILON);
+    if threshold <= abs_b { a / b } else { 1.0 }
+}
